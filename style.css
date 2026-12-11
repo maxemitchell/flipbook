@@ -235,6 +235,8 @@ output { font: 500 11.5px var(--mono); color: var(--ink); font-variant-numeric: 
 .grid-ctl { border-top: 1px solid var(--rule-2); padding-top: 12px; }
 .grid-ctl .field:last-child { margin-bottom: 0; }
 .grid-ctl .field { margin-bottom: 10px; }
+.grid-ctl .row { margin: 0 0 10px; align-items: center; }
+.grid-ctl .row .hint { margin: 0; }
 
 .knobs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 4px 0 14px; align-items: end; }
 .knob { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }

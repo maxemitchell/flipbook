@@ -67,7 +67,6 @@ export function analyze(buffer) {
   const b1 = bin(150)
   const b2 = bin(2000)
   const b3 = bin(10000)
-  const bo = bin(5000)
 
   for (let t = 0; t < n; t++) {
     const off = t * HOP
@@ -90,7 +89,8 @@ export function analyze(buffer) {
       if (k < b1) eb += p
       else if (k < b2) em += p
       else if (k < b3) et += p
-      if (k < bo) {
+      // Beats follow the kick and bass only.
+      if (k < b1) {
         const lm = Math.log1p(10 * Math.sqrt(p))
         const d = lm - prev[k]
         if (d > 0 && t > 0) flux += d
@@ -174,11 +174,35 @@ function normalize(arr, top = 0.95) {
   return arr.map((v) => (hi - lo < 1e-9 ? 0.5 : Math.min(1, Math.max(0, (v - lo) / (hi - lo)))))
 }
 
-function gridBeats(A, { tempo, nudge }) {
-  let beats = A.beats.map((b) => b + nudge / 1000)
-  if (tempo === 0.5) beats = beats.filter((_, i) => i % 2 === 0)
-  if (tempo === 2) beats = beats.flatMap((b, i) => (i + 1 < beats.length ? [b, (b + beats[i + 1]) / 2] : [b]))
+function gridBeats(A, { mode, tap, nudge }) {
+  const beats = mode === 'tap' && tap ? metronome(tap, A.duration) : A.beats
+  return beats.map((b) => b + nudge / 1000)
+}
+
+function metronome({ period, phase }, duration) {
+  const beats = []
+  for (let t = phase - Math.floor(phase / period) * period; t < duration; t += period) beats.push(t)
   return beats
+}
+
+// Fits a steady grid to tap times (song seconds), tolerating skipped taps. Null until there are enough.
+export function fitTaps(taps) {
+  if (taps.length < 3) return null
+  const gaps = taps.slice(1).map((t, i) => t - taps[i]).sort((a, b) => a - b)
+  const guess = gaps[gaps.length >> 1]
+  const idx = taps.map((t) => Math.round((t - taps[0]) / guess))
+  const n = taps.length
+  const mi = idx.reduce((s, i) => s + i, 0) / n
+  const mt = taps.reduce((s, t) => s + t, 0) / n
+  let num = 0
+  let den = 0
+  for (let k = 0; k < n; k++) {
+    num += (idx[k] - mi) * (taps[k] - mt)
+    den += (idx[k] - mi) ** 2
+  }
+  const period = den ? num / den : guess
+  if (!(period >= 0.25 && period <= 1.5)) return null
+  return { period, phase: mt - period * mi }
 }
 
 export function sampleFeatures(A, start, duration, fps, grid) {

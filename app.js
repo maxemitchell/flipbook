@@ -1,5 +1,5 @@
 import { idb, loadState, saveState } from './store.js'
-import { decodeAudio, analyze, sampleFeatures, loudestStart, detectKicks } from './audio.js'
+import { decodeAudio, analyze, sampleFeatures, loudestStart, detectKicks, fitTaps } from './audio.js'
 import { PRESETS } from './presets.js'
 import { runTake, COST, nearestAspect } from './krea.js'
 
@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id)
 const COLORS = ['#a8350f', '#2048b3', '#25683f', '#7a34b0', '#7a5000', '#0a6670']
 const SOURCES = { beat: 'Beat', kick: 'Kick drum', volume: 'Volume', bass: 'Bass', mid: 'Mids', treble: 'Treble', pulse: 'Beat pulse', time: 'Over time' }
 const FPS = [6, 8, 12, 24]
+const GRID_DEFAULTS = { mode: 'detected', tap: null, nudge: 0 }
 const VAR_DEFAULTS = { every: 1, offset: 0, shuffle: false, sensitivity: 0.5, lo: 0, hi: 1, smooth: 0, hold: 0, invert: false, window: 400, bandLo: 30, bandHi: 120, jump: 1.3, gap: 160, rearm: 0.25 }
 const STATUS = { pending: 'waiting', submitted: 'rendering', done: 'done', failed: 'failed' }
 const pct = (x) => `${Math.round(x * 100)}%`
@@ -37,12 +38,13 @@ const fromPreset = (p) => ({
 
 const S = loadState({
   ...fromPreset(PRESETS[0]),
-  fps: 12, duration: 8, start: 0, concurrency: 8, grid: { tempo: 1, nudge: 0 },
+  fps: 12, duration: 8, start: 0, concurrency: 8, grid: GRID_DEFAULTS,
   view: 'source', footage: null, song: null, takeId: null, focus: null,
 })
 S.vars = S.vars.map((v) => ({ ...VAR_DEFAULTS, ...v }))
 if (!FPS.includes(S.fps)) S.fps = 12
-S.grid.nudge = 0
+S.grid = { ...GRID_DEFAULTS, ...S.grid }
+delete S.grid.tempo
 delete S.engine
 const save = () => saveState(S)
 const focusVar = () => S.vars.find((v) => v.id === S.focus) || S.vars[0]
@@ -52,7 +54,7 @@ const segBtns = (act, items, cur) =>
 const R = {
   A: null, takes: [], blobs: new Map(), urls: new Map(), bitmaps: new Map(), decoding: new Set(),
   running: null, abort: null, playing: false, t: 0, clock0: 0, featKey: '', feat: null,
-  tlKey: '', recording: null, exporting: null, analyzing: false, dirty: true,
+  tlKey: '', taps: [], recording: null, exporting: null, analyzing: false, dirty: true,
 }
 
 const audio = new Audio()
@@ -72,7 +74,7 @@ function toast(msg, error = false) {
 }
 
 function features() {
-  const key = `${S.start}|${S.duration}|${S.fps}|${S.grid.tempo}|${S.grid.nudge}|${!!R.A}`
+  const key = `${S.start}|${S.duration}|${S.fps}|${JSON.stringify(S.grid)}|${!!R.A}`
   if (key !== R.featKey) {
     R.featKey = key
     R.feat = R.A ? sampleFeatures(R.A, S.start, S.duration, S.fps, S.grid) : synthetic(S.duration, S.fps)
@@ -307,6 +309,7 @@ async function setSong(blob, name) {
   }
   await idb.put('media', 'song', blob)
   S.song = { name }
+  resetGrid()
   S.duration = Math.min(S.duration, Math.floor(R.A.duration))
   S.start = loudestStart(R.A, S.duration)
   save()
@@ -708,7 +711,7 @@ function drawOverview() {
   x.lineWidth = 1.5
   x.strokeRect(x0, 0.75, x1 - x0, h - 1.5)
   const lbl = $('seg-label')
-  if (lbl) lbl.innerHTML = `<span>${fmt(S.start)}</span><span>${Math.round(R.A.bpm * S.grid.tempo)} BPM</span><span>${fmt(S.start + S.duration)}</span>`
+  if (lbl) lbl.innerHTML = `<span>${fmt(S.start)}</span><span>${Math.round(S.grid.mode === 'tap' && S.grid.tap ? 60 / S.grid.tap.period : R.A.bpm)} BPM</span><span>${fmt(S.start + S.duration)}</span>`
 }
 
 function bindOverview() {
@@ -768,13 +771,39 @@ function renderSong() {
        <canvas id="overview" class="overview" height="44"></canvas>
        <div class="between mono" id="seg-label"></div>
        <div class="grid-ctl">
-         <div class="field"><span id="tempo-label">Tempo</span><div class="seg" role="group" aria-labelledby="tempo-label">${segBtns('tempo', [[0.5, 'Half'], [1, 'Detected'], [2, 'Double']], S.grid.tempo)}</div></div>
+         <div class="field"><span id="beat-label">Beat</span><div class="seg" role="group" aria-labelledby="beat-label">${segBtns('beat-mode', [['detected', 'Detected'], ['tap', 'Tap']], S.grid.mode)}</div></div>
+         ${S.grid.mode === 'tap' ? '<div class="row"><button class="btn small" data-act="tap">Tap</button><span class="hint">Tap along as it plays, or press T</span></div>' : ''}
+         <label class="field"><span>Nudge <output id="nudge-label">${nudgeLabel(S.grid.nudge)}</output></span><input type="range" min="-250" max="250" step="5" value="${S.grid.nudge}" data-input="nudge" /></label>
        </div>`
     : `<label class="drop"><strong>Drop a song</strong><input type="file" accept="audio/*" data-file="song" class="vh"></label>`
   requestAnimationFrame(() => {
     drawOverview()
     bindOverview()
   })
+}
+
+const nudgeLabel = (ms) => `${ms > 0 ? '+' : ''}${ms} ms`
+
+function resetGrid() {
+  S.grid = { ...GRID_DEFAULTS }
+  R.taps = []
+}
+
+function tapTempo() {
+  if (!R.A) return
+  if (!R.playing) play()
+  if (S.grid.mode !== 'tap') {
+    S.grid.mode = 'tap'
+    renderSong()
+  }
+  const t = audio.currentTime
+  const last = R.taps.at(-1)
+  if (last !== undefined && (t <= last || t - last > 2)) R.taps = []
+  R.taps.push(t)
+  const fit = fitTaps(R.taps)
+  if (!fit) return
+  S.grid.tap = fit
+  refresh()
 }
 
 function renderOutput() {
@@ -1136,10 +1165,11 @@ document.addEventListener('click', async (e) => {
       S.view = val
       save()
       return renderView()
-    case 'tempo':
-      S.grid.tempo = Number(val)
+    case 'beat-mode':
+      S.grid.mode = val
       renderSong()
       return refresh()
+    case 'tap': return tapTempo()
     case 'focus-var':
       S.focus = val || v?.id
       save()
@@ -1178,6 +1208,7 @@ document.addEventListener('click', async (e) => {
       pause()
       audio.removeAttribute('src')
       R.A = null
+      resetGrid()
       R.featKey = ''
       R.tlKey = ''
       S.song = null
@@ -1213,6 +1244,11 @@ document.addEventListener('input', (e) => {
   if (el.id === 'template') {
     S.template = el.value
     S.presetId = 'custom'
+    return refresh()
+  }
+  if (el.dataset.input === 'nudge') {
+    S.grid.nudge = Number(el.value)
+    $('nudge-label').textContent = nudgeLabel(S.grid.nudge)
     return refresh()
   }
   if (el.dataset.input === 'duration') {
@@ -1271,6 +1307,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') $('toast').classList.remove('on')
   if (e.target.closest('input, textarea, select, [role="slider"]')) return
+  if (e.key.toLowerCase() === 't' && !e.metaKey && !e.ctrlKey && !e.altKey) return tapTempo()
   if (e.code !== 'Space' || e.target.closest('button')) return
   e.preventDefault()
   R.playing ? pause() : play()
