@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flipbook</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i></span>
+        <h1>Flipbook</h1>
+        <a class="powered" href="https://www.krea.ai/docs/developers/introduction" target="_blank" rel="noopener">Powered by the Krea API</a>
+      </div>
+      <div class="bar-actions">
+        <label class="preset">
+          <span class="vh">Preset</span>
+          <select id="preset"></select>
+        </label>
+        <span id="estimate" class="meta mono" aria-live="polite"></span>
+        <button id="render" class="btn primary" data-act="render">Render</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <aside class="col">
+        <section class="card">
+          <h2>Video<button class="link" data-act="clear-footage" hidden>Clear</button></h2>
+          <div id="footage"></div>
+        </section>
+        <section class="card">
+          <h2>Song<button class="link" data-act="clear-song" hidden>Clear</button></h2>
+          <div id="song"></div>
+        </section>
+        <section class="card">
+          <h2>Output</h2>
+          <div id="output"></div>
+        </section>
+      </aside>
+
+      <section class="col center">
+        <div class="stage" id="stage">
+          <canvas id="stage-canvas" width="1280" height="720"></canvas>
+          <video id="cam" muted playsinline></video>
+          <div id="count" class="count"></div>
+          <div id="stage-note" class="stage-note mono"></div>
+          <div id="stage-empty" class="stage-empty">
+            <p class="serif">Drop a video and a song.</p>
+          </div>
+        </div>
+
+        <div class="transport">
+          <button class="play" data-act="play" id="play" aria-label="Play">
+            <svg viewBox="0 0 16 16" class="i-play"><path d="M4 2.5v11l9.5-5.5z" /></svg>
+            <svg viewBox="0 0 16 16" class="i-pause"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z" /></svg>
+          </button>
+          <span class="mono" id="clock">0:00.0</span>
+          <div class="spacer"></div>
+          <div class="seg" id="view-seg" role="group" aria-label="Preview">
+            <button data-act="view" data-val="source" aria-pressed="true">Source</button>
+            <button data-act="view" data-val="take" aria-pressed="false">Take</button>
+          </div>
+        </div>
+
+        <p class="resolved" id="resolved"></p>
+        <details class="api">
+          <summary>API request for this frame</summary>
+          <div class="api-body"><pre id="api-code" class="mono"></pre><button class="link" data-act="copy-api">Copy</button></div>
+          <ol id="api-log" class="api-log mono" aria-label="Recent K3 jobs"></ol>
+        </details>
+        <canvas id="timeline" class="timeline" tabindex="0" role="slider" aria-label="Timeline" aria-valuemin="0" aria-valuemax="100"></canvas>
+        <section id="tune" class="tune" aria-label="Tune variable" hidden></section>
+
+        <section class="takes">
+          <div class="take-head" id="take-head"></div>
+          <div class="progress"><i id="progress"></i></div>
+          <div class="strip" id="strip"></div>
+          <div class="takes-list" id="takes-list"></div>
+        </section>
+      </section>
+
+      <aside class="col">
+        <section class="card prompt-card">
+          <h2>Prompt</h2>
+          <label for="template" class="vh">Prompt template</label>
+          <textarea id="template" class="template" rows="4" spellcheck="false" placeholder="Turn the background into {style}"></textarea>
+          <div id="vars"></div>
+          <button class="btn wide ghost" data-act="add-var">Add word</button>
+        </section>
+      </aside>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
