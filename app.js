@@ -14,13 +14,6 @@ const pct = (x) => `${Math.round(x * 100)}%`
 const ms = (x) => `${x} ms`
 const hz = (x) => `${x} Hz`
 const OUT = { lo: pct, hi: pct, sensitivity: pct, smooth: ms, hold: ms, window: ms, gap: ms, bandLo: hz, bandHi: hz, rearm: pct, jump: (x) => `${x.toFixed(2)}×` }
-const MIMES = [
-  'video/mp4;codecs=avc1.640028,mp4a.40.2',
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-  'video/mp4;codecs=avc1,opus',
-  'video/webm;codecs=vp9,opus',
-  'video/webm',
-]
 const uid = () => Math.random().toString(36).slice(2, 10)
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
@@ -1081,73 +1074,82 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000)
 }
 
+const MEDIABUNNY = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.7/dist/bundles/mediabunny.min.mjs'
+
+function sliceAudio(buf, start, duration) {
+  const a = Math.min(buf.length - 1, Math.floor(start * buf.sampleRate))
+  const length = Math.max(1, Math.min(buf.length - a, Math.round(duration * buf.sampleRate)))
+  const out = new AudioBuffer({ length, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate })
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(a, a + length), c)
+  return out
+}
+
+// Encodes the frames directly with WebCodecs rather than recording playback: every image gets the same
+// near-lossless quality, frame timing is exact, and it runs faster than real time.
 async function exportTake(take) {
   if (R.exporting) return
   const first = take.frames.findIndex((f) => f.status === 'done')
   if (first < 0) return
   pause()
-  const b0 = await createImageBitmap(await frameBlob(take, first))
-  const s = Math.min(1, 1280 / b0.width)
-  const c = document.createElement('canvas')
-  c.width = Math.round((b0.width * s) / 2) * 2
-  c.height = Math.round((b0.height * s) / 2) * 2
-  const x = c.getContext('2d')
-  x.drawImage(b0, 0, 0, c.width, c.height)
-  b0.close()
-
-  const stream = c.captureStream(30)
-  const ac = new AudioContext()
-  let src = null
-  if (R.A) {
-    const dest = ac.createMediaStreamDestination()
-    src = ac.createBufferSource()
-    src.buffer = R.A.buffer
-    src.connect(dest)
-    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t))
-  }
-  const mime = MIMES.find((m) => MediaRecorder.isTypeSupported(m))
-  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 10e6, audioBitsPerSecond: 192e3 })
-  const chunks = []
-  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
-  const stopped = new Promise((r) => (rec.onstop = r))
-
   R.exporting = { take, t: 0 }
   renderTakeHead()
-  toast('Exporting in real time. Keep this tab in front.')
-  for (let i = 0; i < 10; i++) bitmap(take, i)
-  await sleep(400)
+  let output = null
+  try {
+    const mb = await import(MEDIABUNNY)
+    const b0 = await createImageBitmap(await frameBlob(take, first))
+    const s = Math.min(1, 1280 / b0.width)
+    const c = document.createElement('canvas')
+    c.width = Math.round((b0.width * s) / 2) * 2
+    c.height = Math.round((b0.height * s) / 2) * 2
+    const x = c.getContext('2d')
+    x.drawImage(b0, 0, 0, c.width, c.height)
+    b0.close()
 
-  rec.start(500)
-  const t0 = ac.currentTime + 0.05
-  src?.start(t0, take.start, take.duration)
-  let shown = null
-  await new Promise((done) => {
-    const step = () => {
-      const t = ac.currentTime - t0
-      R.exporting.t = Math.max(0, t)
-      if (t >= take.duration) return done()
-      const i = Math.max(0, Math.min(take.frames.length - 1, Math.floor(Math.max(0, t) * take.fps)))
-      const bm = bitmapNear(take, i)
-      if (bm && bm !== shown) {
-        x.drawImage(bm, 0, 0, c.width, c.height)
-        shown = bm
+    const format = new mb.Mp4OutputFormat({ fastStart: 'in-memory' })
+    output = new mb.Output({ format, target: new mb.BufferTarget() })
+    const quality = new mb.Quality({ quality: 0.9 })
+    const vcodec = await mb.getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), { width: c.width, height: c.height, quality })
+    if (!vcodec) throw new Error('This browser cannot encode video. Try Chrome or Safari.')
+    const video = new mb.CanvasSource(c, { codec: vcodec, quality })
+    output.addVideoTrack(video, { frameRate: take.fps })
+    let sound = null
+    if (R.A) {
+      const clip = sliceAudio(R.A.buffer, take.start, take.duration)
+      const acodec = await mb.getFirstEncodableAudioCodec(format.getSupportedAudioCodecs(), { numberOfChannels: clip.numberOfChannels, sampleRate: clip.sampleRate })
+      if (acodec) {
+        const audioSrc = new mb.AudioBufferSource({ codec: acodec, quality: new mb.Quality('high') })
+        output.addAudioTrack(audioSrc)
+        sound = { src: audioSrc, clip }
       }
-      prefetch(take, i)
-      requestAnimationFrame(step)
     }
-    step()
-  })
-  rec.stop()
-  await stopped
-  ac.close()
-  const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm'
-  const out = new Blob(chunks, { type: mime.split(';')[0] })
-  await idb.put('media', `export:${take.id}`, out)
-  take.exported = ext
-  saveTake(take)
-  R.exporting = null
-  renderTakeHead()
-  download(out, `flipbook-take-${take.num}.${ext}`)
+    await output.start()
+    if (sound) await sound.src.add(sound.clip)
+
+    // Frames that are not done yet hold the last finished image.
+    for (let i = 0; i < take.frames.length; i++) {
+      const blob = take.frames[i].status === 'done' && (await frameBlob(take, i))
+      if (blob) {
+        const bm = await createImageBitmap(blob)
+        x.drawImage(bm, 0, 0, c.width, c.height)
+        bm.close()
+      }
+      await video.add(i / take.fps, 1 / take.fps, { keyFrame: !!blob || i === 0 })
+      R.exporting.t = (i + 1) / take.fps
+    }
+    await output.finalize()
+
+    const out = new Blob([output.target.buffer], { type: format.mimeType })
+    await idb.put('media', `export:${take.id}`, out)
+    take.exported = format.fileExtension.slice(1)
+    saveTake(take)
+    download(out, `flipbook-take-${take.num}${format.fileExtension}`)
+  } catch (e) {
+    if (output && output.state !== 'finalized') output.cancel().catch(() => {})
+    toast(`Export failed. ${e.message}`, true)
+  } finally {
+    R.exporting = null
+    renderTakeHead()
+  }
 }
 
 // Events
